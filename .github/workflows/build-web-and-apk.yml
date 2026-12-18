@@ -1,0 +1,179 @@
+name: Build Web & Android APK
+
+on:
+  push:
+    branches: ["main", "master"]
+  pull_request:
+    branches: ["main", "master"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  web-check:
+    name: Web Typecheck & Build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install dependencies
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install --no-audit --no-fund
+          fi
+
+      - name: TypeScript check
+        run: npm run lint
+
+      - name: Verify math engine formulas
+        run: |
+          npx tsx -e "
+          import { compileFormula, sampleFormula } from './src/engine/mathParser.ts';
+          import { STYLE_PRESETS, createProjectFromPreset } from './src/engine/presets.ts';
+          const f = 'y₁ = sin(π(4floor(x/4)+mod(x,2))/4) · cos(π(4floor(x/4)+mod(x,2))/2)';
+          const c = compileFormula(f);
+          if (c.error) throw new Error(c.error);
+          const s = sampleFormula(f, 0, 16, 64);
+          if (s.error) throw new Error(s.error);
+          for (const p of STYLE_PRESETS) {
+            const proj = createProjectFromPreset(p.id);
+            for (const t of proj.tracks) {
+              if (t.formulaError || t.generatedNotes.length === 0) {
+                throw new Error('Preset failed: ' + p.id + ' ' + t.label);
+              }
+            }
+          }
+          console.log('Math & presets OK');
+          "
+
+      - name: Build production web app (PWA)
+        run: npm run build
+
+      - name: Upload web build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-dist
+          path: dist
+          retention-days: 14
+
+  android-apk:
+    name: Build Android APK (Capacitor)
+    needs: web-check
+    runs-on: ubuntu-latest
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "17"
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install npm dependencies
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install --no-audit --no-fund
+          fi
+
+      - name: Download built web assets
+        uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: dist
+
+      - name: Initialize & sync Capacitor Android project
+        run: |
+          if [ ! -d "android" ]; then
+            npx --yes @capacitor/cli add android
+          fi
+          node <<'EOF'
+          const fs = require('fs');
+          const manifestPath = 'android/app/src/main/AndroidManifest.xml';
+          if (fs.existsSync(manifestPath)) {
+            let xml = fs.readFileSync(manifestPath, 'utf8');
+            const perms = [
+              '<uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />',
+              '<uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />',
+              '<uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />'
+            ];
+            for (const p of perms) {
+              const name = p.match(/name="([^"]+)"/)[1];
+              if (!xml.includes(name)) {
+                xml = xml.replace('</manifest>', '    ' + p + '\n</manifest>');
+              }
+            }
+            fs.writeFileSync(manifestPath, xml);
+          }
+          EOF
+          npx --yes @capacitor/cli sync android
+
+      - name: Grant execute permission to Gradle wrapper
+        run: chmod +x android/gradlew
+
+      - name: Build Debug APK
+        working-directory: android
+        run: ./gradlew assembleDebug --no-daemon
+
+      - name: Upload Debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: numeros-musica-debug-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 30
+
+      - name: Check signing secrets
+        id: check_signing
+        env:
+          KS: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KS" ]; then
+            echo "has_keystore=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_keystore=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build Signed Release APK (when secrets are configured)
+        if: steps.check_signing.outputs.has_keystore == 'true'
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        working-directory: android
+        run: |
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > app/release-keystore.jks
+          ./gradlew assembleRelease --no-daemon \
+            -Pandroid.injected.signing.store.file="$(pwd)/app/release-keystore.jks" \
+            -Pandroid.injected.signing.store.password="$ANDROID_KEYSTORE_PASSWORD" \
+            -Pandroid.injected.signing.key.alias="$ANDROID_KEY_ALIAS" \
+            -Pandroid.injected.signing.key.password="$ANDROID_KEY_PASSWORD"
+          rm -f app/release-keystore.jks
+
+      - name: Upload Signed Release APK
+        if: steps.check_signing.outputs.has_keystore == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: numeros-musica-release-apk
+          path: android/app/build/outputs/apk/release/app-release.apk
+          retention-days: 30
