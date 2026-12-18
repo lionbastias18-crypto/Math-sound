@@ -5,7 +5,7 @@ Este proyecto utiliza **una única base de código** (React + TypeScript + Vite 
 ## Requisitos previos en tu equipo
 
 - Node.js 20+ y npm
-- Java JDK 17 (incluido en Android Studio)
+- Java JDK 21 (incluido en Android Studio 2026+)
 - Android Studio con Android SDK 34+ y Command-line Tools
 
 ## 1. Generar la compilación web y el proyecto Android
