@@ -1,0 +1,6 @@
+{
+  "name": "Números matemáticas como música",
+  "description": "Estudio musical matemático completo para convertir fórmulas en melodías, ritmos, mezclas multipista, gráficas sincronizadas y exportaciones de audio y vídeo.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
